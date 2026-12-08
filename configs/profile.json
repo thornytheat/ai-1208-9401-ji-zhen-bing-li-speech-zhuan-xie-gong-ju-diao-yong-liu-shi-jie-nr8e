@@ -1,0 +1,66 @@
+{
+  "chunker": {
+    "max_chunk_bytes": 16384,
+    "max_session_bytes": 262144,
+    "max_global_bytes": 2097152,
+    "max_active_sessions": 64
+  },
+  "lexer": {
+    "max_tag_buffer_chars": 4096,
+    "max_attr_count": 16
+  },
+  "fsm": {
+    "max_nesting_depth": 4,
+    "max_frame_payload_chars": 8192
+  },
+  "formulary": {
+    "initial_version_label": "er-formulary-2026.1",
+    "high_risk_drugs": {
+      "epinephrine": {
+        "aliases": ["肾上腺素", "adrenaline", "epi"],
+        "canonical_unit": "mg",
+        "max_single_dose": 1.0,
+        "max_cumulative_dose": 5.0,
+        "max_dose_per_kg": 0.02,
+        "forbidden_routes": ["intrathecal"],
+        "allowed_routes": ["iv", "im", "io", "ett", "iv_infusion"]
+      },
+      "heparin": {
+        "aliases": ["肝素", "普通肝素", "ufh"],
+        "canonical_unit": "u",
+        "max_single_dose": 10000.0,
+        "max_cumulative_dose": 25000.0,
+        "max_dose_per_kg": 100.0,
+        "forbidden_routes": ["im", "intrathecal"],
+        "allowed_routes": ["iv", "iv_infusion", "sc"]
+      },
+      "potassium_chloride": {
+        "aliases": ["氯化钾", "kcl", "10%氯化钾"],
+        "canonical_unit": "mmol",
+        "max_single_dose": 20.0,
+        "max_cumulative_dose": 60.0,
+        "max_dose_per_kg": 0.5,
+        "forbidden_routes": ["iv_push", "iv_bolus", "im"],
+        "allowed_routes": ["iv_infusion", "po"]
+      },
+      "insulin": {
+        "aliases": ["胰岛素", "普通胰岛素", "regular_insulin"],
+        "canonical_unit": "u",
+        "max_single_dose": 20.0,
+        "max_cumulative_dose": 60.0,
+        "max_dose_per_kg": 0.3,
+        "forbidden_routes": ["intrathecal"],
+        "allowed_routes": ["iv", "iv_infusion", "sc"]
+      },
+      "norepinephrine": {
+        "aliases": ["去甲肾上腺素", "noradrenaline", "ne"],
+        "canonical_unit": "mg",
+        "max_single_dose": 4.0,
+        "max_cumulative_dose": 16.0,
+        "max_dose_per_kg": 0.08,
+        "forbidden_routes": ["im", "sc", "iv_push"],
+        "allowed_routes": ["iv_infusion", "central_iv"]
+      }
+    }
+  }
+}

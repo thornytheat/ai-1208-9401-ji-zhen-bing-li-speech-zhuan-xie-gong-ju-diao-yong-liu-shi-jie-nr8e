@@ -1,0 +1,18 @@
+{
+  "ward_bed": "ER-RESUS-03",
+  "patient_weight_kg": 70.0,
+  "transcripts": [
+    {
+      "label": "anaphylaxis_and_vitals",
+      "text": "患者男性58岁，突发过敏性休克，BP 72/44 mmHg，HR 128 bpm 🩺。<clinical_tool name=\"vitals_note\" order_id=\"ord-001\" priority=\"routine\">{\"bp\":\"72/44\",\"hr\":128,\"spo2\":91}</clinical_tool>立即肌注肾上腺素。<clinical_tool name=\"medication_order\" order_id=\"ord-002\" priority=\"stat\">{\"drug\":\"肾上腺素\",\"dose\":500,\"unit\":\"mcg\",\"route\":\"im\",\"weight_kg\":70}</clinical_tool><dose_alert drug=\"epinephrine\" severity=\"info\" message=\"500mcg IM within single cap\" />持续心电监护。"
+    },
+    {
+      "label": "kcl_unsafe_push_and_recovery",
+      "text": "血钾2.8 mmol/L，准备补钾。<clinical_tool name=\"medication_order\" order_id=\"ord-003\" priority=\"stat\">{\"drug\":\"氯化钾\",\"dose\":15,\"unit\":\"mmol\",\"route\":\"iv_push\",\"weight_kg\":70}</clinical_tool>改用静脉泵入补钾。<clinical_tool name=\"medication_order\" order_id=\"ord-004\" priority=\"urgent\">{\"drug\":\"氯化钾\",\"dose\":15,\"unit\":\"mmol\",\"route\":\"iv_infusion\",\"weight_kg\":70}</clinical_tool>"
+    },
+    {
+      "label": "heparin_and_insulin",
+      "text": "急性冠脉综合征启动抗凝：<clinical_tool name=\"medication_order\" order_id=\"ord-005\" priority=\"stat\">{\"drug\":\"肝素\",\"dose\":5000,\"unit\":\"u\",\"route\":\"iv\",\"weight_kg\":70}</clinical_tool>同时复测指尖血糖19.4 mmol/L：<clinical_tool name=\"medication_order\" order_id=\"ord-006\" priority=\"urgent\">{\"drug\":\"胰岛素\",\"dose\":8,\"unit\":\"u\",\"route\":\"sc\",\"weight_kg\":70}</clinical_tool>医嘱确认完毕。"
+    }
+  ]
+}
