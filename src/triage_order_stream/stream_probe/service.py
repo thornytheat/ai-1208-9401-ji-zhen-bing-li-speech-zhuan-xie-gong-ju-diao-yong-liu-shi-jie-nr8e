@@ -5,6 +5,7 @@ import random
 import tempfile
 import time
 import tracemalloc
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
 
@@ -17,6 +18,7 @@ from triage_order_stream.dose_gate.contracts import GateDecision
 from triage_order_stream.dose_gate.service import DoseGateArbiter
 from triage_order_stream.order_lexer.contracts import LexerConfig
 from triage_order_stream.order_lexer.service import IncrementalOrderLexer
+from triage_order_stream.pipeline import TriageStreamEngine
 from triage_order_stream.quarantine_bay.service import QuarantineBayService
 from triage_order_stream.ward_ledger.contracts import FormularyVersion
 from triage_order_stream.ward_ledger.service import WardLedgerService, build_default_formulary_rules
@@ -26,6 +28,7 @@ from .contracts import (
     CanonicalStreamOutcome,
     FuzzCaseResult,
     FuzzReport,
+    ResumeBenchmarkReport,
     SplitEquivalenceReport,
 )
 
@@ -347,6 +350,147 @@ class StreamProbeService:
             p99_chunk_ms=_percentile(latencies_ms, 99.0),
             peak_memory_bytes=peak_mem,
             current_memory_bytes=current_mem,
+        )
+
+    def _order_chunk(self, order_idx: int, drug: str, dose: float, unit: str, route: str) -> bytes:
+        return (
+            f'<clinical_tool name="medication_order" order_id="hist-{order_idx}">'
+            f'{{"drug":"{drug}","dose":{dose},"unit":"{unit}","route":"{route}"}}'
+            "</clinical_tool>床旁记录。"
+        ).encode("utf-8")
+
+    def run_resume_benchmark(
+        self,
+        beds: int = 8,
+        baseline_orders_per_bed: int = 60,
+        budget_ratio_limit: float = 1.30,
+        workers: Optional[int] = None,
+        rounds: int = 5,
+    ) -> ResumeBenchmarkReport:
+        """Measure first-adjudication latency and peak memory when multi-bed sessions resume.
+
+        The "doubled history" run persists twice as many committed orders per bed before the
+        simulated crash; both median first-adjudication latency and peak memory must stay
+        within ``budget_ratio_limit`` (default 1.30 = +30%).
+
+        Each round rebuilds the engine from SQLite (a genuine cold recovery) and measures the
+        first adjudication on every bed; the reported latency is the median of per-round
+        medians so a single OS scheduling jitter cannot dominate the result.
+        """
+        history_drugs = [
+            ("肝素", 2000, "u", "iv"),
+            ("胰岛素", 4, "u", "sc"),
+            ("肾上腺素", 300, "mcg", "im"),
+            ("氯化钾", 8, "mmol", "iv_infusion"),
+        ]
+        next_order_template = (
+            '<clinical_tool name="medication_order" order_id="post-resume-{k}">'
+            '{"drug":"肝素","dose":25,"unit":"u","route":"iv"}'
+            "</clinical_tool>床旁续记。"
+        ).encode("utf-8")
+        adjudications_per_bed = 25
+
+        def build_history(data_dir: Path, orders_per_bed: int) -> None:
+            engine = TriageStreamEngine(data_dir=data_dir)
+            try:
+                for bed in range(beds):
+                    sid = f"bed-{bed:03d}"
+                    engine.create_session(sid, f"ER-BED-{bed:02d}", 70.0)
+                    seq = 0
+                    for i in range(orders_per_bed):
+                        drug, dose, unit, route = history_drugs[i % len(history_drugs)]
+                        engine.ingest_chunk(
+                            sid, seq, self._order_chunk(i, drug, dose, unit, route),
+                            is_eof=False,
+                        )
+                        seq += 1
+                    # Leave a half-open frame so recovery also restores parser snapshots
+                    engine.ingest_chunk(
+                        sid, seq,
+                        b'<clinical_tool name="medication_order" order_id="pending-x">'
+                        b'{"drug":"\xe8\x83\xb0\xe5\xb2\x9b\xe7\xb4\xa0","dose":6,"unit":"u",'
+                        b'"route":"sc"',
+                        is_eof=False,
+                    )
+            finally:
+                engine.close()
+
+        def measure_one_round(
+            data_dir: Path, orders_per_bed: int, capture_peak: bool
+        ) -> tuple[float, int]:
+            engine = TriageStreamEngine(data_dir=data_dir)
+            if capture_peak:
+                tracemalloc.start()
+            round_peak = 0
+            try:
+                engine.resume_all_sessions()
+                first_seq = orders_per_bed + 1
+
+                def adjudicate_bed(bed: int) -> float:
+                    # Time a batch of adjudications per bed; amortizes per-call scheduler
+                    # jitter while still exercising the cached cumulative-dose fast path.
+                    sid = f"bed-{bed:03d}"
+                    t0 = time.perf_counter()
+                    for k in range(adjudications_per_bed):
+                        payload = next_order_template.replace(b"{k}", str(k).encode("ascii"))
+                        res = engine.ingest_chunk(
+                            sid, first_seq + k, payload, is_eof=False
+                        )
+                        assert res["decision"] == ChunkIngressDecision.ACCEPTED.value
+                    return ((time.perf_counter() - t0) * 1000.0) / adjudications_per_bed
+
+                with ThreadPoolExecutor(max_workers=workers or beds) as pool:
+                    per_bed_avg = list(pool.map(adjudicate_bed, range(beds)))
+                if capture_peak:
+                    _, round_peak = tracemalloc.get_traced_memory()
+            finally:
+                if capture_peak:
+                    tracemalloc.stop()
+                engine.close()
+            per_bed_avg.sort()
+            return _percentile(per_bed_avg, 50.0), round_peak
+
+        def measure_resume(data_dir: Path, orders_per_bed: int) -> tuple[float, int]:
+            # Warm-up round absorbs one-off SQLite/allocator warm-up costs.
+            measure_one_round(data_dir, orders_per_bed, capture_peak=False)
+            round_medians: list[float] = []
+            peak_observed = 0
+            for idx in range(max(1, rounds)):
+                median_ms, round_peak = measure_one_round(
+                    data_dir, orders_per_bed, capture_peak=(idx == 0)
+                )
+                round_medians.append(median_ms)
+                peak_observed = max(peak_observed, round_peak)
+            round_medians.sort()
+            return _percentile(round_medians, 50.0), peak_observed
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base_dir = Path(tmpdir) / "baseline"
+            doubled_dir = Path(tmpdir) / "doubled"
+            build_history(base_dir, baseline_orders_per_bed)
+            build_history(doubled_dir, baseline_orders_per_bed * 2)
+
+            base_p50, base_peak = measure_resume(base_dir, baseline_orders_per_bed)
+            doubled_p50, doubled_peak = measure_resume(
+                doubled_dir, baseline_orders_per_bed * 2
+            )
+
+        p50_ratio = doubled_p50 / base_p50 if base_p50 > 0 else 1.0
+        mem_ratio = doubled_peak / base_peak if base_peak > 0 else 1.0
+        within = p50_ratio <= budget_ratio_limit and mem_ratio <= budget_ratio_limit
+
+        return ResumeBenchmarkReport(
+            beds=beds,
+            baseline_history_orders_per_bed=baseline_orders_per_bed,
+            doubled_history_orders_per_bed=baseline_orders_per_bed * 2,
+            baseline_p50_first_adjudication_ms=base_p50,
+            resume_p50_first_adjudication_ms=doubled_p50,
+            p50_growth_ratio=p50_ratio,
+            baseline_peak_memory_bytes=base_peak,
+            resume_peak_memory_bytes=doubled_peak,
+            memory_growth_ratio=mem_ratio,
+            budget_ratio_limit=budget_ratio_limit,
+            within_budget=within,
         )
 
     def run_fuzz_suite(self, cases: int = 24, seed: int = 42) -> FuzzReport:

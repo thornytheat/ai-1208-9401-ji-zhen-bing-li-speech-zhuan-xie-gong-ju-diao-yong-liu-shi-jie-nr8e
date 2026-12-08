@@ -50,4 +50,15 @@
 - `POST /api/v1/sessions` -> `201 Created`：请求体 `{"session_id": "...", "ward_bed": "...", "patient_weight_kg": 70.0}`
 - `POST /api/v1/sessions/<id>/chunks` -> `200 OK`：请求体 `{"seq": 0, "payload_b64": "...", "is_eof": false}`（亦支持 `payload_text`）
 - `GET /api/v1/sessions/<id>/orders` -> `200 OK`：返回会话状态、已提交医嘱列表、隔离列表与累计剂量
+- `POST /api/v1/sessions/<id>/abort` -> `200 OK`：撤销会话，待决帧隔离且状态持久化为 `CANCELLED`
+- `POST /api/v1/sessions/<id>/resume` -> `200 OK` / `404`：从 SQLite 检查点与解析器快照恢复崩溃会话
+- `POST /api/v1/sessions/resume-all` -> `200 OK`：进程重启后批量恢复全部持久化会话
 - `POST /api/v1/formulary/versions` -> `201 Created` / `409 Conflict`：支持新建版本（`action="publish"`）或回退版本（`action="rollback"`）
+
+## 6. 崩溃续接与幂等裁决规范
+
+- **解析器快照**：每处理完一个被接受的分片，UTF-8 解码器（含半字符 `pending` 字节）、词法扫描器（含半标签/半属性/实体缓冲）与协议状态机（含半开工具帧、嵌套栈、`frame_seq`）的完整状态随分片回执原子写入 SQLite。恢复后逐字节续接的帧裁决、码点/字节偏移与整包输入严格一致。
+- **分片回执与重试**：`chunk_receipts` 以 `(session_id, seq)` 为主键保存原始载荷摘要、完整裁决响应与解析器快照。回执丢失后的同序号重试直接返回原裁决（`idempotent_replay=true`），不重复落账、不重复累计剂量；同序号但载荷摘要不一致时返回 `ERR_SEQ_DIVERGENT_PAYLOAD`，保留原裁决且不新增任何落账。
+- **部分片分水岭**：崩溃只可能发生在分片之间（分片内帧在同一处理周期内完成）。已闭合帧的医嘱已凭 `(session_id, idempotency_key)` 幂等落账并保留；未闭合的半帧由状态机快照续接，既不全量回退已齐医嘱，也不漏掉在途医嘱。
+- **撤销持久化**：`abort` 将会话状态持久化为 `CANCELLED`。重启恢复后该会话仍为撤销态，任何迟到或重传分片一律拒绝（`ERR_SESSION_CLOSED` / 重复忽略），已撤销会话绝不再放行医嘱。
+- **恢复性能边界**：累计剂量在恢复时通过单条 `GROUP BY` 查询载入有界内存缓存（键为药品种类而非医嘱条数），恢复后的裁决不再扫描历史医嘱；多床并发续接、历史医嘱翻倍时，首个裁决中位耗时与峰值内存增幅控制在 30% 预算内（见 `resume-bench`）。

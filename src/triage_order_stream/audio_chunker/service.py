@@ -74,6 +74,36 @@ class AudioChunkerService:
             self._sessions[session_id] = slot
             return self._build_snapshot(slot)
 
+    def restore_session(
+        self,
+        session_id: str,
+        ward_bed: str,
+        expected_next_seq: int,
+        state: SessionStreamState,
+        total_bytes: int,
+        accepted_chunks: int,
+    ) -> SessionBudgetSnapshot:
+        """Rebuild an intake slot from durable checkpoint state after a process crash."""
+        if expected_next_seq < 0:
+            raise ValueError("expected_next_seq must be non-negative")
+        with self._lock:
+            existing = self._sessions.get(session_id)
+            if existing is not None:
+                return self._build_snapshot(existing)
+            slot = _SessionSlot(
+                session_id=session_id,
+                ward_bed=ward_bed,
+                state=state,
+                expected_next_seq=int(expected_next_seq),
+                accepted_chunks=int(accepted_chunks),
+                total_bytes=int(total_bytes),
+                recent_sizes=deque(maxlen=self._config.window_history_size),
+            )
+            self._sessions[session_id] = slot
+            if slot.state == SessionStreamState.OPEN:
+                self._global_active_bytes += slot.total_bytes
+            return self._build_snapshot(slot)
+
     def ingest_chunk(
         self,
         session_id: str,

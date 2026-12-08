@@ -180,6 +180,23 @@ class WardLedgerService:
                     recorded_at TEXT NOT NULL,
                     FOREIGN KEY(session_id) REFERENCES sessions(session_id)
                 );
+
+                CREATE TABLE IF NOT EXISTS chunk_receipts (
+                    session_id TEXT NOT NULL,
+                    seq INTEGER NOT NULL,
+                    payload_sha256 TEXT NOT NULL,
+                    response_json TEXT NOT NULL,
+                    parser_snapshot_json TEXT NOT NULL,
+                    accepted INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY(session_id, seq),
+                    FOREIGN KEY(session_id) REFERENCES sessions(session_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_committed_orders_session_drug
+                    ON committed_orders(session_id, drug_key);
+                CREATE INDEX IF NOT EXISTS idx_chunk_receipts_session_seq
+                    ON chunk_receipts(session_id, seq);
                 """
             )
 
@@ -623,6 +640,118 @@ class WardLedgerService:
                 )
                 for r in rows
             ]
+
+    def save_chunk_receipt(
+        self,
+        session_id: str,
+        seq: int,
+        payload_sha256: str,
+        response: dict[str, Any],
+        parser_snapshot: dict[str, Any],
+        accepted: bool,
+    ) -> None:
+        """Persist the per-chunk adjudication response and parser snapshot atomically."""
+        now = _utc_now()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute(
+                    """
+                    INSERT OR REPLACE INTO chunk_receipts
+                    (session_id, seq, payload_sha256, response_json, parser_snapshot_json,
+                     accepted, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        session_id,
+                        int(seq),
+                        payload_sha256,
+                        json.dumps(response, ensure_ascii=False, sort_keys=True),
+                        json.dumps(parser_snapshot, ensure_ascii=False, sort_keys=True),
+                        1 if accepted else 0,
+                        now,
+                    ),
+                )
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def get_chunk_receipt(self, session_id: str, seq: int) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM chunk_receipts WHERE session_id = ? AND seq = ?",
+                (session_id, int(seq)),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "session_id": row["session_id"],
+                "seq": int(row["seq"]),
+                "payload_sha256": row["payload_sha256"],
+                "response": json.loads(row["response_json"]),
+                "parser_snapshot": json.loads(row["parser_snapshot_json"]),
+                "accepted": bool(row["accepted"]),
+                "created_at": row["created_at"],
+            }
+
+    def get_latest_chunk_snapshot(self, session_id: str) -> Optional[dict[str, Any]]:
+        """Return the most recent accepted chunk's parser snapshot for crash recovery."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT parser_snapshot_json, seq FROM chunk_receipts
+                WHERE session_id = ? AND accepted = 1
+                ORDER BY seq DESC LIMIT 1
+                """,
+                (session_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return {"seq": int(row["seq"]), "snapshot": json.loads(row["parser_snapshot_json"])}
+
+    def count_accepted_chunks(self, session_id: str) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS cnt FROM chunk_receipts WHERE session_id = ? AND accepted = 1",
+                (session_id,),
+            ).fetchone()
+            return int(row["cnt"]) if row else 0
+
+    def list_persisted_sessions(self) -> list[SessionCheckpoint]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM sessions ORDER BY session_id ASC"
+            ).fetchall()
+            return [
+                SessionCheckpoint(
+                    session_id=row["session_id"],
+                    ward_bed=row["ward_bed"],
+                    patient_weight_kg=float(row["patient_weight_kg"]),
+                    formulary_version_num=int(row["formulary_version_num"]),
+                    status=row["status"],
+                    last_seq=int(row["last_seq"]),
+                    byte_offset=int(row["byte_offset"]),
+                    codepoint_offset=int(row["codepoint_offset"]),
+                    extra_state=json.loads(row["extra_state_json"]),
+                    updated_at=row["updated_at"],
+                )
+                for row in rows
+            ]
+
+    def get_cumulative_dose_map(self, session_id: str) -> dict[str, float]:
+        """Load every per-drug cumulative total in one query (recovery fast path)."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT drug_key, COALESCE(SUM(canonical_dose), 0.0) AS total_dose
+                FROM committed_orders
+                WHERE session_id = ?
+                GROUP BY drug_key
+                """,
+                (session_id,),
+            ).fetchall()
+            return {str(r["drug_key"]): float(r["total_dose"]) for r in rows}
 
     @staticmethod
     def _row_to_formulary(row: sqlite3.Row) -> FormularyVersion:

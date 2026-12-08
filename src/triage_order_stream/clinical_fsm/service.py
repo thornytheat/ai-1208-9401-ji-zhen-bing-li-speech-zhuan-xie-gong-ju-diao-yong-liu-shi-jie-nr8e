@@ -74,6 +74,75 @@ class ClinicalProtocolFsm:
     def bind_formulary_version(self, version_num: int) -> None:
         self._formulary_version_num = int(version_num)
 
+    def snapshot(self) -> dict[str, Any]:
+        """Serialize FSM state including any half-open tool frame for crash recovery."""
+        active: Optional[dict[str, Any]] = None
+        if self._active_frame is not None:
+            frame = self._active_frame
+            active = {
+                "tool_name": frame.tool_name,
+                "order_id": frame.order_id,
+                "priority": frame.priority,
+                "attrs": dict(frame.attrs),
+                "start_cp": frame.start_cp,
+                "formulary_version_num": frame.formulary_version_num,
+                "body_chunks": list(frame.body_chunks),
+                "body_char_count": frame.body_char_count,
+                "nested_params": dict(frame.nested_params),
+            }
+        return {
+            "state": self._state.value,
+            "frame_seq": self._frame_seq,
+            "formulary_version_num": self._formulary_version_num,
+            "active_frame": active,
+            "subtag_stack": [
+                {"tag_name": node.tag_name, "key": node.key, "chunks": list(node.chunks)}
+                for node in self._subtag_stack
+            ],
+        }
+
+    @classmethod
+    def restore(
+        cls,
+        snapshot: dict[str, Any],
+        session_id: str,
+        config: Optional[FsmConfig] = None,
+    ) -> "ClinicalProtocolFsm":
+        """Rebuild an FSM from a snapshot, preserving frame_seq for stable idempotency keys."""
+        fsm = cls(
+            session_id=session_id,
+            formulary_version_num=int(
+                snapshot.get("formulary_version_num", 0)
+            ),
+            config=config,
+        )
+        fsm._state = FsmState(str(snapshot["state"]))
+        fsm._frame_seq = int(snapshot.get("frame_seq", 0))
+        active_raw = snapshot.get("active_frame")
+        if isinstance(active_raw, dict):
+            fsm._active_frame = _ActiveFrame(
+                tool_name=str(active_raw["tool_name"]),
+                order_id=str(active_raw["order_id"]),
+                priority=str(active_raw.get("priority", "routine")),
+                attrs={str(k): str(v) for k, v in dict(active_raw.get("attrs", {})).items()},
+                start_cp=int(active_raw["start_cp"]),
+                formulary_version_num=int(active_raw["formulary_version_num"]),
+                body_chunks=[str(c) for c in active_raw.get("body_chunks", ())],
+                body_char_count=int(active_raw.get("body_char_count", 0)),
+                nested_params={
+                    str(k): str(v) for k, v in dict(active_raw.get("nested_params", {})).items()
+                },
+            )
+        fsm._subtag_stack = [
+            _SubtagNode(
+                tag_name=str(node["tag_name"]),
+                key=str(node["key"]),
+                chunks=[str(c) for c in node.get("chunks", ())],
+            )
+            for node in snapshot.get("subtag_stack", ())
+        ]
+        return fsm
+
     def force_resync_narration(self) -> Optional[FsmAnomaly]:
         anomaly: Optional[FsmAnomaly] = None
         if self._active_frame is not None:

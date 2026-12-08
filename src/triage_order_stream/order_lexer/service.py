@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
 from .contracts import (
     LexErrorCode,
@@ -512,3 +512,43 @@ class IncrementalOrderLexer:
             or ("0" <= ch <= "9")
             or ch in ("_", "-")
         )
+
+    def snapshot(self) -> dict[str, Any]:
+        """Serialize every incremental buffer so a mid-tag cut survives a process crash."""
+        return {
+            "state": self._state.value,
+            "cp_offset": self._cp_offset,
+            "text_buf": list(self._text_buf),
+            "text_start_cp": self._text_start_cp,
+            "entity_buf": list(self._entity_buf),
+            "tag_raw": list(self._tag_raw),
+            "tag_start_cp": self._tag_start_cp,
+            "tag_name_buf": list(self._tag_name_buf),
+            "attrs": dict(self._attrs),
+            "attr_name_buf": list(self._attr_name_buf),
+            "attr_val_buf": list(self._attr_val_buf),
+            "quote_char": self._quote_char,
+            "bad_tag_code": self._bad_tag_code.value,
+            "bad_tag_detail": self._bad_tag_detail,
+        }
+
+    @classmethod
+    def restore(cls, snapshot: dict[str, Any], config: Optional[LexerConfig] = None) -> "IncrementalOrderLexer":
+        """Rebuild a lexer from a snapshot produced by :meth:`snapshot`."""
+        lexer = cls(config)
+        lexer._state = LexerState(str(snapshot["state"]))
+        lexer._cp_offset = int(snapshot.get("cp_offset", 0))
+        lexer._text_buf = [str(c) for c in snapshot.get("text_buf", ())]
+        lexer._text_start_cp = int(snapshot.get("text_start_cp", 0))
+        lexer._entity_buf = [str(c) for c in snapshot.get("entity_buf", ())]
+        lexer._tag_raw = [str(c) for c in snapshot.get("tag_raw", ())]
+        lexer._tag_start_cp = int(snapshot.get("tag_start_cp", 0))
+        lexer._tag_name_buf = [str(c) for c in snapshot.get("tag_name_buf", ())]
+        lexer._attrs = {str(k): str(v) for k, v in dict(snapshot.get("attrs", {})).items()}
+        lexer._attr_name_buf = [str(c) for c in snapshot.get("attr_name_buf", ())]
+        lexer._attr_val_buf = [str(c) for c in snapshot.get("attr_val_buf", ())]
+        lexer._quote_char = str(snapshot.get("quote_char", ""))
+        bad_code = str(snapshot.get("bad_tag_code", ""))
+        lexer._bad_tag_code = LexErrorCode(bad_code) if bad_code else LexErrorCode.NONE
+        lexer._bad_tag_detail = str(snapshot.get("bad_tag_detail", ""))
+        return lexer

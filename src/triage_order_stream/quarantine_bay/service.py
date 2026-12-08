@@ -160,6 +160,13 @@ class QuarantineBayService:
             self._by_session.pop(session_id, None)
             self._seq_by_session.pop(session_id, None)
 
+    def prime_session_sequence(self, session_id: str, persisted_count: int) -> None:
+        """Align the in-memory quarantine counter with durable rows after recovery."""
+        with self._lock:
+            current = self._seq_by_session.get(session_id, 0)
+            if persisted_count > current:
+                self._seq_by_session[session_id] = int(persisted_count)
+
     def _store_record(
         self,
         session_id: str,

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
 from .contracts import (
     DecodedSpan,
@@ -294,3 +294,31 @@ class IncrementalUtf8Stitcher:
         self._bom_checked = False
         self._bom_stripped = False
         self._error_count = 0
+
+    def snapshot(self) -> dict[str, Any]:
+        """Serialize the full decoder state so a crashed process can resume mid-sequence."""
+        return {
+            "strip_leading_bom": self._strip_leading_bom,
+            "pending_hex": bytes(self._pending).hex(),
+            "pending_start_byte": self._pending_start_byte,
+            "expected_len": self._expected_len,
+            "byte_offset": self._byte_offset,
+            "codepoint_offset": self._codepoint_offset,
+            "bom_checked": self._bom_checked,
+            "bom_stripped": self._bom_stripped,
+            "error_count": self._error_count,
+        }
+
+    @classmethod
+    def restore(cls, snapshot: dict[str, Any]) -> "IncrementalUtf8Stitcher":
+        """Rebuild a decoder from a snapshot produced by :meth:`snapshot`."""
+        stitcher = cls(strip_leading_bom=bool(snapshot.get("strip_leading_bom", True)))
+        stitcher._pending = bytearray(bytes.fromhex(str(snapshot.get("pending_hex", ""))))
+        stitcher._pending_start_byte = int(snapshot.get("pending_start_byte", 0))
+        stitcher._expected_len = int(snapshot.get("expected_len", 0))
+        stitcher._byte_offset = int(snapshot.get("byte_offset", 0))
+        stitcher._codepoint_offset = int(snapshot.get("codepoint_offset", 0))
+        stitcher._bom_checked = bool(snapshot.get("bom_checked", False))
+        stitcher._bom_stripped = bool(snapshot.get("bom_stripped", False))
+        stitcher._error_count = int(snapshot.get("error_count", 0))
+        return stitcher

@@ -41,3 +41,11 @@ audio_chunker (接入配额/序号)   char_stitcher (增量UTF-8)   order_lexer 
 - `audio_chunker` 对单片长度、单会话总字节与全局活跃字节设置硬上限，防止异常长流触发内存膨胀。
 - `order_lexer` 对未闭合标签缓冲长度与属性数量设置硬上限；`clinical_fsm` 限制最大嵌套深度与单帧负载大小。
 - `ward_ledger` 启用 SQLite WAL 模式、`busy_timeout=5000` 和线程锁保护，支持多线程 HTTP 并发写入。
+
+## 5. 崩溃续接设计
+
+1. **三层解析器快照**：`IncrementalUtf8Stitcher`、`IncrementalOrderLexer`、`ClinicalProtocolFsm` 各自提供 `snapshot()` / `restore()`，序列化全部增量缓冲（含 UTF-8 半字符 `pending`、词法半标签与实体缓冲、FSM 半开帧与嵌套栈、单调 `frame_seq`）。快照只描述"当前在途状态"，体积受单帧上限约束，与历史医嘱条数无关。
+2. **分片回执即分水岭**：`chunk_receipts` 表以 `(session_id, seq)` 为幂等主键，在每个分片处理完成后随会话检查点原子写入载荷 SHA-256、完整裁决响应与解析器快照。崩溃恢复以最近一个已接受分片的快照为续接水位线：该分片之前已闭合的帧均已幂等落账，之后的在途半帧由快照继续解析。
+3. **重试语义**：同序号重试命中回执快路径，原样返回历史裁决且不触发任何写入；载荷摘要不一致时返回 `ERR_SEQ_DIVERGENT_PAYLOAD` 并保留原裁决。医嘱落账仍受 `committed_orders` 的 `UNIQUE(session_id, idempotency_key)` 约束，隔离审计通过确定性 `quarantine_id` 与 `INSERT OR IGNORE` 去重。
+4. **撤销与补传冲突**：`abort_session` 将 `CANCELLED` 写入 `sessions` 表并隔离在途帧；`audio_chunker.restore_session` 恢复槽位时保留该终态，恢复后的任何补传都在接入层被拒，医嘱不可能在撤销后放行。
+5. **恢复复杂度**：累计剂量经单条 `GROUP BY` 查询载入 `_SessionPipeline.cumulative_doses`（按药品种类有界），并在每次新落账后增量更新；恢复后的裁决不再执行历史扫描。`committed_orders(session_id, drug_key)` 与 `chunk_receipts(session_id, seq)` 索引保证恢复查询稳定，支撑多床并发续接在历史翻倍时首个裁决中位耗时与峰值内存增幅 ≤30%（`stream_probe.run_resume_benchmark`）。

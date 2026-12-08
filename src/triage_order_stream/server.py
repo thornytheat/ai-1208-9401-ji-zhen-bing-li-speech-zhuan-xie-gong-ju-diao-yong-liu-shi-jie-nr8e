@@ -14,6 +14,7 @@ from triage_order_stream.ward_ledger.contracts import FormularyConflictError
 _SESSION_CHUNKS_RE = re.compile(r"^/api/v1/sessions/([^/]+)/chunks$")
 _SESSION_ORDERS_RE = re.compile(r"^/api/v1/sessions/([^/]+)/orders$")
 _SESSION_ABORT_RE = re.compile(r"^/api/v1/sessions/([^/]+)/abort$")
+_SESSION_RESUME_RE = re.compile(r"^/api/v1/sessions/([^/]+)/resume$")
 
 ROUTE_MANIFEST: list[dict[str, str]] = [
     {"method": "GET", "path": "/healthz", "summary": "Service health and active formulary status"},
@@ -22,6 +23,8 @@ ROUTE_MANIFEST: list[dict[str, str]] = [
     {"method": "POST", "path": "/api/v1/sessions/<id>/chunks", "summary": "Ingest byte chunk(s) and adjudicate clinical tool frames"},
     {"method": "GET", "path": "/api/v1/sessions/<id>/orders", "summary": "Query committed orders, quarantines, and session checkpoint"},
     {"method": "POST", "path": "/api/v1/sessions/<id>/abort", "summary": "Abort an active session and quarantine pending frames"},
+    {"method": "POST", "path": "/api/v1/sessions/<id>/resume", "summary": "Recover a crashed session from durable checkpoints and parser snapshots"},
+    {"method": "POST", "path": "/api/v1/sessions/resume-all", "summary": "Recover every durable session after a service restart"},
     {"method": "POST", "path": "/api/v1/formulary/versions", "summary": "Publish or rollback formulary safety rule versions with optimistic locking"},
 ]
 
@@ -101,6 +104,22 @@ class TriageRequestHandler(BaseHTTPRequestHandler):
         m_abort = _SESSION_ABORT_RE.match(path)
         if m_abort:
             self._handle_abort_session(m_abort.group(1), body)
+            return
+
+        if path == "/api/v1/sessions/resume-all":
+            self._send_json(200, self.server.engine.resume_all_sessions())
+            return
+
+        m_resume = _SESSION_RESUME_RE.match(path)
+        if m_resume:
+            descriptor = self.server.engine.resume_session(m_resume.group(1))
+            if descriptor is None:
+                self._send_json(
+                    404,
+                    {"error": "ERR_SESSION_NOT_FOUND", "session_id": m_resume.group(1)},
+                )
+                return
+            self._send_json(200, descriptor)
             return
 
         self._send_json(404, {"error": "ERR_ROUTE_NOT_FOUND", "path": path})

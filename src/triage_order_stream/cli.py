@@ -102,6 +102,17 @@ def cmd_fuzz(cases: int, seed: int) -> int:
     return 0 if report.failed_cases == 0 else 1
 
 
+def cmd_resume_bench(beds: int, orders_per_bed: int) -> int:
+    probe = StreamProbeService()
+    report = probe.run_resume_benchmark(
+        beds=beds,
+        baseline_orders_per_bed=orders_per_bed,
+    )
+    output = {"command": "resume-bench", "metrics": report.to_dict()}
+    print(json.dumps(output, ensure_ascii=False, indent=2))
+    return 0 if report.within_budget else 1
+
+
 def cmd_serve(host: str, port: int, data_dir: Optional[str]) -> int:
     httpd = create_http_server(host=host, port=port, data_dir=data_dir)
     try:
@@ -132,6 +143,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_fuzz.add_argument("--cases", type=int, default=24, help="Total fuzz cases to run")
     p_fuzz.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed")
 
+    p_resume = sub.add_parser(
+        "resume-bench",
+        help="Benchmark multi-bed crash recovery first-adjudication latency and memory",
+    )
+    p_resume.add_argument("--beds", type=int, default=8, help="Concurrent ward beds to resume")
+    p_resume.add_argument(
+        "--orders-per-bed",
+        type=int,
+        default=60,
+        help="Baseline committed history per bed (doubled run uses 2x)",
+    )
+
     p_serve = sub.add_parser("serve", help="Start HTTP API server")
     p_serve.add_argument("--host", default="0.0.0.0", help="Bind host")
     p_serve.add_argument("--port", type=int, default=8000, help="Bind port")
@@ -149,6 +172,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         return cmd_bench(chunks=args.chunks, seed=args.seed)
     if args.command == "fuzz":
         return cmd_fuzz(cases=args.cases, seed=args.seed)
+    if args.command == "resume-bench":
+        return cmd_resume_bench(beds=args.beds, orders_per_bed=args.orders_per_bed)
     if args.command == "serve":
         return cmd_serve(host=args.host, port=args.port, data_dir=args.data_dir)
     return 2

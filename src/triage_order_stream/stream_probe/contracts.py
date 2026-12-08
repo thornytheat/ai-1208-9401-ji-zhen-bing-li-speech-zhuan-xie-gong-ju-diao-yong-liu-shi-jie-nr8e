@@ -76,6 +76,40 @@ class BenchmarkReport:
 
 
 @dataclass(frozen=True)
+class ResumeBenchmarkReport:
+    beds: int
+    baseline_history_orders_per_bed: int
+    doubled_history_orders_per_bed: int
+    baseline_p50_first_adjudication_ms: float
+    resume_p50_first_adjudication_ms: float
+    p50_growth_ratio: float
+    baseline_peak_memory_bytes: int
+    resume_peak_memory_bytes: int
+    memory_growth_ratio: float
+    budget_ratio_limit: float
+    within_budget: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "beds": self.beds,
+            "baseline_history_orders_per_bed": self.baseline_history_orders_per_bed,
+            "doubled_history_orders_per_bed": self.doubled_history_orders_per_bed,
+            "baseline_p50_first_adjudication_ms": round(
+                self.baseline_p50_first_adjudication_ms, 4
+            ),
+            "resume_p50_first_adjudication_ms": round(
+                self.resume_p50_first_adjudication_ms, 4
+            ),
+            "p50_growth_ratio": round(self.p50_growth_ratio, 4),
+            "baseline_peak_memory_bytes": self.baseline_peak_memory_bytes,
+            "resume_peak_memory_bytes": self.resume_peak_memory_bytes,
+            "memory_growth_ratio": round(self.memory_growth_ratio, 4),
+            "budget_ratio_limit": self.budget_ratio_limit,
+            "within_budget": self.within_budget,
+        }
+
+
+@dataclass(frozen=True)
 class FuzzCaseResult:
     case_name: str
     passed: bool
